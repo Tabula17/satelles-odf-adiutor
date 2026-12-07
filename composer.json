@@ -35,7 +35,7 @@
     }
   ],
   "require": {
-    "php": ">=8.4",
+    "php": ">=8.5",
     "ext-fileinfo": "*",
     "ext-swoole": ">=5.0",
     "ext-dom": "*",

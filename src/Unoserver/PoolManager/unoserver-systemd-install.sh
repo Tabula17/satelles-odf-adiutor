@@ -181,6 +181,13 @@ echo -e "\n========== Creando archivos de configuración ==========\n"
 tee /etc/unoserver/env.conf > /dev/null << 'EOF'
 # Variables de entorno adicionales para unoserver
 UNOSERVER_EXTRA_OPTS="--conversion-timeout 300"
+
+# Access log XML-RPC: una línea por petición, por ejemplo
+#   127.0.0.1 - - [07/Dec/2026 16:03:52] "POST / HTTP/1.1" 200 -
+# El health-check del pool hace una petición por minuto a cada instancia, así
+# que este log crece sin límite en journal/syslog y no aporta diagnóstico útil.
+# 0 = silenciar las peticiones correctas (recomendado); 1 = registrarlas.
+UNOSERVER_ACCESS_LOG="0"
 EOF
 
 # Archivo de configuración del pool
@@ -233,11 +240,33 @@ export XDG_CACHE_HOME=/var/cache/unoserver
 
 INTERFACE=${UNOSERVER_LISTEN_INTERFACE:-"127.0.0.1"}
 
-exec /usr/local/bin/unoserver \
-    --port "$PORT" \
-    --uno-port "$UNO_PORT" \
-    --interface "$INTERFACE" \
-    ${UNOSERVER_EXTRA_OPTS:-}
+# Argumentos de la instancia. UNOSERVER_EXTRA_OPTS se separa por espacios.
+UNOSERVER_ARGS=(
+    --port "$PORT"
+    --uno-port "$UNO_PORT"
+    --interface "$INTERFACE"
+)
+read -r -a EXTRA_OPTS <<< "${UNOSERVER_EXTRA_OPTS:-}"
+if [[ ${#EXTRA_OPTS[@]} -gt 0 ]]; then
+    UNOSERVER_ARGS+=("${EXTRA_OPTS[@]}")
+fi
+
+# Silenciar el access log del servidor XML-RPC de unoserver.
+#
+# SimpleXMLRPCServer (basado en http.server) escribe en stderr una línea por
+# petición, que systemd reenvía al journal/syslog:
+#   127.0.0.1 - - [07/Dec/2026 16:03:52] "POST / HTTP/1.1" 200 -
+# El health-check del pool genera una por minuto e instancia, así que supone
+# mucho ruido y crecimiento sin límite. Solo se descartan las peticiones
+# correctas (200); los errores (4xx/5xx) y los mensajes propios de unoserver
+# siguen llegando al journal. Para recuperar el access log:
+#   UNOSERVER_ACCESS_LOG="1" en /etc/unoserver/env.conf
+if [[ "${UNOSERVER_ACCESS_LOG:-0}" == "1" ]] || ! command -v grep > /dev/null 2>&1; then
+    exec /usr/local/bin/unoserver "${UNOSERVER_ARGS[@]}"
+fi
+
+exec /usr/local/bin/unoserver "${UNOSERVER_ARGS[@]}" \
+    2> >(grep --line-buffered -v -E '"POST /[^"]* HTTP/1\.[01]" 200 -$' >&2)
 EOF
 
 chmod 755 /usr/local/bin/unoserver-wrapper

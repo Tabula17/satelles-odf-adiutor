@@ -196,9 +196,18 @@ Por defecto:
 
 ```bash
 UNOSERVER_EXTRA_OPTS="--conversion-timeout 300"
+UNOSERVER_ACCESS_LOG="0"
 ```
 
 Puedes modificar este archivo para agregar opciones globales a todas las instancias.
+
+`UNOSERVER_ACCESS_LOG` controla el *access log* del servidor XML-RPC. Unoserver escribe en `stderr` una línea por cada petición:
+
+```text
+127.0.0.1 - - [07/Dec/2026 16:03:52] "POST / HTTP/1.1" 200 -
+```
+
+systemd la reenvía a journal/syslog. Como el health-check del pool hace una petición por minuto a cada instancia, ese log crece sin límite y no aporta información de diagnóstico (no indica el método invocado ni la duración). Por eso el valor por defecto es `0`, que descarta únicamente las peticiones correctas (`200`); los errores (`4xx`/`5xx`) y los mensajes propios de unoserver siguen apareciendo en el journal. Ponlo a `1` si quieres volver a registrar todas las peticiones.
 
 #### `/etc/unoserver/pools.conf`
 
@@ -245,6 +254,8 @@ El wrapper ejecuta Unoserver con:
 - `--uno-port`
 - `--interface 127.0.0.1`
 - opciones adicionales desde `/etc/unoserver/env.conf`
+
+Además, por defecto descarta el *access log* del servidor XML-RPC (`"POST / HTTP/1.1" 200 -`) para que el health-check del pool no llene syslog. Se puede reactivar con `UNOSERVER_ACCESS_LOG="1"` en `/etc/unoserver/env.conf`.
 
 ### 9. Crea el manager `unoserver-manager`
 
@@ -493,6 +504,49 @@ Ejecuta:
 unoserver-manager test
 unoserver-manager status
 ```
+
+### `syslog` crece demasiado
+
+Si ves muchas líneas así:
+
+```text
+unoserver-wrapper[104570]: 127.0.0.1 - - [07/Dec/2026 16:03:52] "POST / HTTP/1.1" 200 -
+```
+
+son el *access log* del servidor XML-RPC, una por petición (incluido el health-check de `ServerHealthMonitor`). El wrapper instalado por este script las descarta por defecto.
+
+En una instalación ya existente, regenera solo el wrapper desde este instalador (sin volver a ejecutarlo, para no sobrescribir `pools.conf`) y añade la variable a `env.conf`:
+
+```bash
+sudo awk '/^tee \/usr\/local\/bin\/unoserver-wrapper/{flag=1;next} flag&&/^EOF$/{flag=0} flag' \
+    unoserver-systemd-install.sh | sudo tee /usr/local/bin/unoserver-wrapper > /dev/null
+sudo chmod 755 /usr/local/bin/unoserver-wrapper
+
+grep -q '^UNOSERVER_ACCESS_LOG=' /etc/unoserver/env.conf \
+    || echo 'UNOSERVER_ACCESS_LOG="0"' | sudo tee -a /etc/unoserver/env.conf > /dev/null
+
+sudo unoserver-manager restart
+```
+
+Alternativa sin tocar el wrapper: descartar esas líneas en rsyslog con un drop-in como `/etc/rsyslog.d/10-unoserver-access.conf`:
+
+```text
+if $programname == 'unoserver-wrapper' and $msg contains '"POST / HTTP/1.1" 200 -' then stop
+```
+
+Ten en cuenta que eso solo evita que lleguen a `/var/log/syslog`; siguen almacenándose en el journal.
+
+Para limpiar lo acumulado:
+
+```bash
+# Rotar/truncar el syslog del sistema (ajusta la ruta si no es Debian/Ubuntu)
+sudo logrotate -f /etc/logrotate.d/rsyslog
+
+# Limitar el journal persistente (ejemplo: 500 MB)
+sudo journalctl --vacuum-size=500M
+```
+
+Si necesitas un límite permanente del journal, ajusta `SystemMaxUse=` en `/etc/systemd/journald.conf`.
 
 ### Cambié los puertos y no se aplican
 
